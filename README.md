@@ -53,9 +53,12 @@ The baseline and all variations use the same MOSS seed. Each round sends
 the reference first and current winner second, with the original prompt
 and previous scores, in one request for distinct prompts. Candidate numbers
 are only their positions in a batch; candidates are not paired by index across
-rounds. Every batch starts from the best-scoring image so far and includes
-all prior prompts, scores, and written visual feedback, with instructions not
-to repeat earlier prompts. All prompts are saved before sequential rendering.
+rounds. `balanced` and `quality` include all prior prompts, scores and feedback.
+`fast` keeps the winner's prompt and feedback but sends only scores for past
+candidates. It asks for one focused correction and fresh descriptions for the
+remaining slots, rotating the focus and LLM seed each round. If a batch repeats
+the winner or copies a losing prompt or another candidate, it retries once
+before rendering and fails if repetition persists. All prompts are saved before sequential rendering.
 Ties keep the incumbent.
 
 Ranking and `--target-score` use the weighted mean of three objective 0-100 contributions,

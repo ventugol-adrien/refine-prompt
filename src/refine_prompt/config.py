@@ -32,6 +32,7 @@ class Settings:
     embedding_model: str = "qwen3-vl-embedding-2b"
     target_score: float | None = None
     output: Path = Path("refined.png")
+    explore: bool = False
 
     def __post_init__(self) -> None:
         url = urlsplit(self.hub_url)
@@ -114,6 +115,7 @@ def load_settings(path: Path | None = None, *, preset: str | None = None, **over
             choices = ", ".join(presets) or "none configured"
             raise ValueError(f"Unknown refinement preset {selected!r}. Available: {choices}")
         values.update(presets[selected])
+        values["explore"] = selected == "fast"
     if os.environ.get("AI_HUB_URL"):
         values["hub_url"] = os.environ["AI_HUB_URL"]
     if selected is None and os.environ.get("LLM_MODEL_NAME"):

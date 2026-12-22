@@ -1,12 +1,13 @@
 import json
 from io import BytesIO
 import unittest
+from pathlib import Path
 from urllib.parse import parse_qs
 
 import httpx
 from PIL import Image
 
-from refine_prompt import Refiner, Settings
+from refine_prompt import Refiner, Settings, load_settings
 
 
 def render(detail):
@@ -28,6 +29,39 @@ def variations(prompts):
 
 
 class RefinerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_fast_retries_recycled_loser_before_rendering(self):
+        config = Path(__file__).resolve().parents[1] / ".config/refine-prompt/settings.ini"
+        settings = load_settings(config, preset="fast", width=32, height=32, rounds=2,
+                                 depth_weight=0, semantic_weight=0)
+        loser = "A vintage yellow and white Lisbon tram navigating a steep tree-lined street"
+        copied = loser + ", with a red car and a black taxi nearby"
+        batches = iter([[loser, "street scene"], [copied, "overhead wires"],
+                        ["passengers beside the tracks", "close crop of the front window"]])
+        seeds, rendered = [], []
+
+        def handler(request):
+            if request.url.path == "/moss_int8_t2i":
+                form = parse_qs(request.content.decode())
+                self.assertEqual(form["seed"], [str(settings.seed)])
+                rendered.append(form["prompt"][0])
+                return httpx.Response(200, content=png(render(100 if len(rendered) == 1 else 10)))
+            body = json.loads(request.content)
+            if body["response_format"]["json_schema"]["name"] == "visual":
+                return httpx.Response(200, json={"choices": [{
+                    "finish_reason": "stop", "message": {"content": '{"feedback":"Too wide."}'},
+                }]})
+            seeds.append(body["seed"])
+            text = body["messages"][0]["content"][-1]["text"]
+            self.assertNotIn(loser, text)
+            self.assertIn("Too wide.", text)
+            return variations(next(batches))
+
+        result = await Refiner(render(100), settings).run("tram", transport=httpx.MockTransport(handler))
+        self.assertEqual(result.best.prompt, "tram")
+        self.assertEqual(len(set(seeds)), 3)
+        self.assertEqual(len(rendered), 5)
+        self.assertNotIn(copied, rendered)
+
     async def test_semantic_only_skips_other_scores_and_renormalizes(self):
         settings = Settings(width=32, height=32, detail_weight=0, depth_weight=0,
                             semantic_weight=2, target_score=50)
@@ -53,6 +87,26 @@ class RefinerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.best.score, 50)
         with self.assertRaisesRegex(ValueError, "weights"):
             Settings(detail_weight=0, depth_weight=0, semantic_weight=0)
+
+    async def test_truncated_prompt_response_suggests_larger_budget(self):
+        def handler(request):
+            if request.url.path == "/moss_int8_t2i":
+                return httpx.Response(200, content=png(render(10)))
+            body = json.loads(request.content)
+            if body["response_format"]["json_schema"]["name"] == "visual":
+                return httpx.Response(200, json={"choices": [{
+                    "finish_reason": "stop",
+                    "message": {"content": json.dumps({"feedback": "Some details differ."})},
+                }]})
+            return httpx.Response(200, json={"choices": [{
+                "finish_reason": "length", "message": {"content": '{"prompts": ['},
+            }]})
+
+        with self.assertRaisesRegex(ValueError, r"max_tokens=950.*--max-tokens 1900"):
+            await Refiner(render(100), Settings(
+                width=32, height=32, candidates=2, rounds=1, detail_weight=1,
+                depth_weight=0, semantic_weight=0, max_tokens=950,
+            )).run("tram", transport=httpx.MockTransport(handler))
 
     async def test_combined_score_changes_winner_and_reuses_reference_depth(self):
         depths = iter([100, 50, 100])

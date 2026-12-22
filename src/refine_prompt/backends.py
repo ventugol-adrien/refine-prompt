@@ -4,6 +4,7 @@ import base64
 from io import BytesIO
 import json
 import math
+import re
 
 import httpx
 from PIL import Image
@@ -20,6 +21,16 @@ def _png(image: Image.Image) -> bytes:
 def image_part(image: Image.Image) -> dict:
     encoded = base64.b64encode(_png(image)).decode("ascii")
     return {"type": "image_url", "image_url": {"url": "data:image/png;base64," + encoded}}
+
+
+def _recycled(prompt: str, prior: str) -> bool:
+    a, b = (re.findall(r"\w+", text.casefold()) for text in (prompt, prior))
+    if min(len(a), len(b)) < 10:
+        return a == b
+    # Containment catches a losing prompt copied wholesale with a new suffix.
+    left = set(zip(a, a[1:], a[2:]))
+    right = set(zip(b, b[1:], b[2:]))
+    return a == b or len(left & right) >= max(8, 0.4 * min(len(left), len(right)))
 
 
 class Hub:
@@ -89,6 +100,38 @@ class Hub:
 
     async def variations(self, reference: dict, winner: Image.Image, context: dict) -> list[str]:
         s = self.settings
+        if not s.explore:
+            return await self._batch(reference, winner, context, "", s.llm_seed)
+
+        previous = context["previous"]
+        past = [c for turn in previous for c in turn["candidates"]]
+        incumbent = context["winner"]["prompt"]
+        losers = [c["prompt"] for c in past if c["prompt"] != incumbent]
+        scores = [{k: c[k] for k in ("detail_score", "depth_score", "semantic_score", "score")}
+                  for c in past]
+        summary = {**context, "previous": scores}
+        focuses = ("frame edges and subject scale", "foreground overlap and distance",
+                   "light direction and surface texture", "viewpoint and background geometry")
+        for attempt in range(2):
+            offset = 2 * len(previous) + attempt
+            focus = focuses[(len(previous) + attempt) % len(focuses)]
+            strategy = (
+                "Keep the original subject and action. First, make one targeted correction "
+                "to the winner while preserving its strengths. For each additional prompt, "
+                "start from scratch from image 1, using a different composition cue. "
+                f"Explore {focus}. Describe visible facts, not instructions to match an image. "
+            )
+            prompts = await self._batch(reference, winner, summary, strategy,
+                                        (s.llm_seed + offset) % 2**32)
+            if not any(p in (incumbent, context["original"])
+                       or any(_recycled(p, old) for old in losers + prompts[:i])
+                       for i, p in enumerate(prompts)):
+                return prompts
+        raise ValueError("LLM repeated earlier or duplicate prompts after one retry")
+
+    async def _batch(self, reference: dict, winner: Image.Image, context: dict,
+                     strategy: str, seed: int) -> list[str]:
+        s = self.settings
         instruction = (
             "Image 1 is the reference photograph. Image 2 is the current best render. "
             "Compare them silently. Write independent, standalone English text-to-image "
@@ -99,6 +142,7 @@ class Hub:
             "Address the written visual comparison and objective score history. Avoid repeating "
             "or lightly paraphrasing any earlier candidate prompt. Use the actual observed mismatch "
             "to make a meaningful correction. Candidate positions are not linked between rounds. "
+            f"{strategy}"
             f"Return exactly {s.candidates} distinct prompts, about 120 words each, "
             'as JSON {"prompts": ["..."]}. Run history: ' + json.dumps(context)
         )
@@ -106,7 +150,7 @@ class Hub:
             reference, winner, instruction, "variations",
             {"prompts": {"type": "array", "items": {"type": "string"},
                          "minItems": s.candidates, "maxItems": s.candidates}},
-            temperature=s.temperature,
+            temperature=s.temperature, seed=seed,
         )
         prompts = result.get("prompts")
         if not isinstance(prompts, list) or len(prompts) != s.candidates:
@@ -114,17 +158,17 @@ class Hub:
         if any(not isinstance(p, str) or not p.strip() for p in prompts):
             raise ValueError("Expected nonempty prompt strings")
         prompts = [p.strip() for p in prompts]
-        if len(set(prompts)) != len(prompts):
+        if not s.explore and len(set(prompts)) != len(prompts):
             raise ValueError("LLM returned duplicate prompts")
         return prompts
 
     async def _compare(self, reference: dict, candidate: Image.Image, instruction: str,
-                       name: str, properties: dict, *, temperature: float) -> dict:
+                       name: str, properties: dict, *, temperature: float, seed: int | None = None) -> dict:
         s = self.settings
         schema = {"type": "object", "required": list(properties),
                   "additionalProperties": False, "properties": properties}
         response = await self.client.post("v1/chat/completions", json={
-            "model": s.llm_model, "temperature": temperature, "seed": s.llm_seed,
+            "model": s.llm_model, "temperature": temperature, "seed": s.llm_seed if seed is None else seed,
             "max_tokens": s.max_tokens, "cache_prompt": True,
             "response_format": {"type": "json_schema", "json_schema": {
                 "name": name, "strict": True, "schema": schema,
@@ -137,7 +181,12 @@ class Hub:
         try:
             choice = response.json()["choices"][0]
             if choice["finish_reason"] != "stop":
-                raise ValueError(f"LLM stopped early: {choice['finish_reason']}; check max_tokens")
+                if choice["finish_reason"] == "length":
+                    raise ValueError(
+                        f"LLM response exceeded max_tokens={s.max_tokens}; retry with "
+                        f"--max-tokens {s.max_tokens * 2}"
+                    )
+                raise ValueError(f"LLM stopped early: {choice['finish_reason']}")
             result = json.loads(choice["message"]["content"])
         except (KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
             raise ValueError(f"Invalid structured {name} response from AI Hub") from exc
