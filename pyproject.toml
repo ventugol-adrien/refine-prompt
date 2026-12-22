@@ -1,0 +1,19 @@
+[project]
+name = "refine-prompt"
+version = "0.2.0"
+description = "Refine MOSS prompts through AI Hub with CPU detail ranking"
+readme = "README.md"
+authors = [{ name = "Adrien Ventugol", email = "ventugol.adrien@gmail.com" }]
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "httpx>=0.28,<1",
+    "pillow>=10",
+    "sd-instruments @ https://github.com/ventugol-adrien/sd-instruments/releases/download/v0.3.0/sd_instruments-0.3.0-py3-none-any.whl",
+]
+
+[project.scripts]
+refine-prompt = "refine_prompt.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.10.8,<0.11.0"]
+build-backend = "uv_build"
