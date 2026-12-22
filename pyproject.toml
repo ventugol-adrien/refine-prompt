@@ -1,6 +1,6 @@
 [project]
 name = "refine-prompt"
-version = "0.3.0"
+version = "0.4.0"
 description = "Refine MOSS prompts through AI Hub with detail, depth, embedding and visual scores"
 readme = "README.md"
 authors = [{ name = "Adrien Ventugol", email = "ventugol.adrien@gmail.com" }]

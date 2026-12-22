@@ -22,7 +22,7 @@ class Candidate:
     detail_score: float | None
     depth_score: float | None
     semantic_score: float | None
-    visual_score: int | None
+    visual_feedback: str | None
     score: float
 
     def report(self) -> dict:
@@ -83,7 +83,7 @@ class Refiner:
             reference_depth = (depth.scorer.score(await hub.depth_map(self.reference_image))
                                if s.depth_weight else None)
             reference_embedding = await hub.image_embedding(self.reference) if s.semantic_weight else None
-            total_weight = s.detail_weight + s.depth_weight + s.semantic_weight + s.visual_weight
+            total_weight = s.detail_weight + s.depth_weight + s.semantic_weight
 
             async def evaluate(turn: int, number: int, text: str) -> tuple[Candidate, Image.Image]:
                 image = await hub.render(text)
@@ -107,12 +107,9 @@ class Refiner:
                     cosine = sumprod(reference_embedding, embedding)
                     semantic_score = max(-1.0, min(1.0, cosine))
                     weighted += s.semantic_weight * (50 * (1 + semantic_score))
-                visual_score = None
-                if s.visual_weight:
-                    visual_score = await hub.visual_score(self.reference, image)
-                    weighted += s.visual_weight * visual_score
+                visual_feedback = await hub.visual_feedback(self.reference, image)
                 return Candidate(text, metrics, error, detail_score, depth_score,
-                                 semantic_score, visual_score, weighted / total_weight), image
+                                 semantic_score, visual_feedback, weighted / total_weight), image
 
             prompt = prompt.strip()
             if on_progress:
@@ -126,7 +123,10 @@ class Refiner:
                     "original": baseline.prompt,
                     "winner": best.report(),
                     "reference_metrics": asdict(self.metrics) if self.metrics else None,
-                    "previous": [c.report() for c in history[-1].candidates] if history else [],
+                    "previous": [
+                        {"turn": index, "candidates": [c.report() for c in result.candidates]}
+                        for index, result in enumerate(history, 1)
+                    ],
                 })
                 if on_progress:
                     for number, text in enumerate(prompts, 1):

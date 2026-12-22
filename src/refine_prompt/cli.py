@@ -36,6 +36,17 @@ async def _run(image: Path, prompt: str, settings: Settings) -> None:
             print(f"[{name}] {path}", file=sys.stderr, flush=True)
 
     result = await refiner.run(prompt, on_progress=progress)
+    for candidate in (result.baseline, *(c for r in result.rounds for c in r.candidates)):
+        scores = {
+            "detail": candidate.detail_score,
+            "depth": candidate.depth_score,
+            "semantic_cosine": candidate.semantic_score,
+            "combined": candidate.score,
+        }
+        print(f"[scores] {candidate.prompt}: {json.dumps(scores)}", file=sys.stderr, flush=True)
+        if candidate.visual_feedback:
+            print(f"[visual] {candidate.prompt}: {candidate.visual_feedback}",
+                  file=sys.stderr, flush=True)
     result.best_image.save(output)
     print(json.dumps({**result.report(), "image": str(output), "directory": str(directory)}, indent=2))
 
@@ -59,7 +70,7 @@ def main() -> None:
     for flag in ("width", "height", "steps", "seed", "llm-seed", "max-tokens", "candidates", "rounds"):
         parser.add_argument("--" + flag, type=int)
     for flag in ("cfg", "temperature", "target-score", "detail-weight", "depth-weight",
-                 "semantic-weight", "visual-weight"):
+                 "semantic-weight"):
         parser.add_argument("--" + flag, type=float)
     parser.add_argument("--output", type=Path)
     options = vars(parser.parse_args())

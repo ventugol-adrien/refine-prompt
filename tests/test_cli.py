@@ -29,17 +29,20 @@ class CliTests(unittest.TestCase):
             image.save(reference)
             argv = ["refine-prompt", "--image", str(reference), "--output", str(output),
                     "--prompt", "white", "--width", "32", "--height", "32", "--target-score", "100",
-                    "--depth-weight", "0", "--semantic-weight", "0", "--visual-weight", "0"]
+                    "--depth-weight", "0", "--semantic-weight", "0"]
             with (
                 patch("sys.argv", argv), redirect_stdout(StringIO()) as stdout,
                 redirect_stderr(StringIO()) as stderr,
                 patch("refine_prompt.backends.Hub.render", AsyncMock(return_value=image)),
+                patch("refine_prompt.backends.Hub.visual_feedback",
+                      AsyncMock(return_value="The scene matches the reference.")),
                 patch("refine_prompt.backends.Hub.variations", AsyncMock()) as vary,
             ):
                 main()
             vary.assert_not_awaited()
             report = json.loads(stdout.getvalue())
             self.assertEqual(report["best"]["error"], 0)
+            self.assertIn("[visual] white: The scene matches", stderr.getvalue())
             self.assertIn("baseline.png", stderr.getvalue())
             self.assertEqual((Path(report["directory"]) / "baseline.txt").read_text(), "white")
             with Image.open(output) as saved:

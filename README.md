@@ -51,10 +51,14 @@ The reference is EXIF-oriented, center-cropped and resized to the configured
 dimensions without stretching. Pre-crop it yourself for off-center subjects.
 The baseline and all variations use the same MOSS seed. Each round sends
 the reference first and current winner second, with the original prompt
-and previous scores, in one request for distinct prompts. All prompts are
-saved before sequential rendering. Ties keep the incumbent.
+and previous scores, in one request for distinct prompts. Candidate numbers
+are only their positions in a batch; candidates are not paired by index across
+rounds. Every batch starts from the best-scoring image so far and includes
+all prior prompts, scores, and written visual feedback, with instructions not
+to repeat earlier prompts. All prompts are saved before sequential rendering.
+Ties keep the incumbent.
 
-Ranking and `--target-score` use the weighted mean of four 0-100 contributions,
+Ranking and `--target-score` use the weighted mean of three objective 0-100 contributions,
 equally weighted by default. Higher is better. Stopping is checked after
 the baseline and each complete round.
 
@@ -69,15 +73,15 @@ the baseline and each complete round.
   with `input: [{content: [image_url part]}]`, e.g. Qwen3-VL-Embedding-2B
   with its projector and last-token pooling. No captions are generated.
   A single-model llama-server will switch between this model and the refiner.
-- `visual_score`: the selected vision model compares each render directly
-  with the reference at temperature zero. This is a model judgment, not
-  embedding cosine similarity or a calibrated probability.
+- `visual_feedback`: the selected vision model's concise written comparison
+  of the render and reference, with concrete discrepancies and corrections.
+  It guides subsequent prompts and is included in reports; it is not a score.
 
-Set `detail_weight`, `depth_weight`, `semantic_weight`, `visual_weight` in a preset or use
+Set `detail_weight`, `depth_weight`, and `semantic_weight` in a preset or use
 the matching CLI flags. Weights must be nonnegative with at least one positive.
-A zero weight skips that score's work and reports `null`. Prompt generation
-still uses the refiner. Use `--depth-weight 0 --semantic-weight 0 --visual-weight 0`
-for detail-only ranking.
+A zero weight skips that score's work and reports `null`. The textual visual
+check still runs because its feedback guides subsequent prompts. Use
+`--depth-weight 0 --semantic-weight 0` for detail-only ranking.
 
 Progress goes to stderr. The CLI saves the winner and keeps the baseline and
 all numbered prompt/image pairs in a unique sibling directory. Stdout is a

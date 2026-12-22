@@ -29,7 +29,6 @@ class Settings:
     detail_weight: float = 1
     depth_weight: float = 1
     semantic_weight: float = 1
-    visual_weight: float = 1
     embedding_model: str = "qwen3-vl-embedding-2b"
     target_score: float | None = None
     output: Path = Path("refined.png")
@@ -58,7 +57,7 @@ class Settings:
             raise ValueError("target_score must be between 0 and 100")
         if self.semantic_weight and not self.embedding_model.strip():
             raise ValueError("Semantic scoring requires an image embedding model")
-        weights = self.detail_weight, self.depth_weight, self.semantic_weight, self.visual_weight
+        weights = self.detail_weight, self.depth_weight, self.semantic_weight
         if min(weights) < 0 or not 0 < sum(weights) < math.inf:
             raise ValueError("Scoring weights must be finite, nonnegative and not all zero")
 
@@ -77,7 +76,7 @@ def load_settings(path: Path | None = None, *, preset: str | None = None, **over
         "runtime": {"hub_url": str, "timeout": float, "seed": int, "rounds": int,
                     "candidates": int, "target_score": float, "output": Path,
                     "detail_weight": float, "depth_weight": float, "semantic_weight": float,
-                    "visual_weight": float, "embedding_model": str},
+                    "embedding_model": str},
     }
     fields = {
         "sd_model": str, "llm_model": str, "llm_seed": int,

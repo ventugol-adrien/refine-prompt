@@ -30,27 +30,33 @@ def variations(prompts):
 class RefinerTests(unittest.IsolatedAsyncioTestCase):
     async def test_semantic_only_skips_other_scores_and_renormalizes(self):
         settings = Settings(width=32, height=32, detail_weight=0, depth_weight=0,
-                            semantic_weight=2, visual_weight=0, target_score=50)
+                            semantic_weight=2, target_score=50)
         vectors = iter([[1, 0], [0, 1]])
 
         def handler(request):
             if request.url.path == "/moss_int8_t2i":
                 return httpx.Response(200, content=png(render(10)))
+            if request.url.path == "/v1/chat/completions":
+                return httpx.Response(200, json={"choices": [{
+                    "finish_reason": "stop",
+                    "message": {"content": json.dumps({"feedback": "The scene matches."})},
+                }]})
             self.assertEqual(request.url.path, "/v1/embeddings")
             return httpx.Response(200, json={"data": [{"embedding": next(vectors)}]})
 
         result = await Refiner(render(100), settings).run("initial", transport=httpx.MockTransport(handler))
         self.assertIsNone(result.report()["reference"])
-        for key in ("detail_score", "depth_score", "visual_score", "metrics"):
+        for key in ("detail_score", "depth_score", "metrics"):
             self.assertIsNone(result.best.report()[key])
+        self.assertEqual(result.best.visual_feedback, "The scene matches.")
         self.assertEqual(result.best.semantic_score, 0)
         self.assertEqual(result.best.score, 50)
         with self.assertRaisesRegex(ValueError, "weights"):
-            Settings(detail_weight=0, depth_weight=0, semantic_weight=0, visual_weight=0)
+            Settings(detail_weight=0, depth_weight=0, semantic_weight=0)
 
     async def test_combined_score_changes_winner_and_reuses_reference_depth(self):
         depths = iter([100, 50, 100])
-        visuals = iter([20, 90])
+        visuals = iter(["The tram is too large.", "The tram is closer to reference size."])
         vectors = iter([[3, 0], [0, 4], [4, 3]])
         requests = []
 
@@ -73,10 +79,12 @@ class RefinerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([p["type"] for p in content], ["image_url", "image_url", "text"])
                 self.assertEqual(body["temperature"], 0)
                 return httpx.Response(200, json={"choices": [{
-                    "finish_reason": "stop", "message": {"content": json.dumps({"score": next(visuals)})},
+                    "finish_reason": "stop",
+                    "message": {"content": json.dumps({"feedback": next(visuals)})},
                 }]})
             self.assertIn('"depth_score": 50', content[-1]["text"])
-            self.assertIn('"visual_score": 20', content[-1]["text"])
+            self.assertIn("The tram is too large.", content[-1]["text"])
+            self.assertIn("Avoid repeating", content[-1]["text"])
             return variations(["closer"])
 
         settings = Settings(width=32, height=32, candidates=1, rounds=2, target_score=85)
@@ -84,17 +92,19 @@ class RefinerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requests.count("/depth_map"), 3)
         self.assertEqual(requests.count("/v1/embeddings"), 3)
         self.assertEqual(result.baseline.semantic_score, 0)
-        self.assertAlmostEqual(result.baseline.score, (100 + 50 + 50 + 20) / 4)
+        self.assertEqual(result.baseline.visual_feedback, "The tram is too large.")
+        self.assertAlmostEqual(result.baseline.score, (100 + 50 + 50) / 3)
         self.assertLess(result.best.detail_score, result.baseline.detail_score)
         self.assertEqual(result.best.prompt, "closer")
         self.assertAlmostEqual(result.best.semantic_score, 0.8)
-        self.assertAlmostEqual(result.best.score, (result.best.detail_score + 100 + 90 + 90) / 4)
+        self.assertEqual(result.best.visual_feedback, "The tram is closer to reference size.")
+        self.assertAlmostEqual(result.best.score, (result.best.detail_score + 100 + 90) / 3)
         self.assertTrue(result.target_reached)
         self.assertEqual(len(result.rounds), 1)
 
     async def test_remote_loop_uses_winner_and_complete_rounds(self):
         s = Settings(width=32, height=32, candidates=2, rounds=3, target_score=100,
-                     depth_weight=0, semantic_weight=0, visual_weight=0,
+                     depth_weight=0, semantic_weight=0,
                      seed=77, hub_url="https://example.test/api", sampler="dpmpp_2m")
         progress = []
         chats = []
@@ -112,6 +122,11 @@ class RefinerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.url.path, "/api/v1/chat/completions")
             body = json.loads(request.content)
             self.assertTrue(body["cache_prompt"])
+            if body["response_format"]["json_schema"]["name"] == "visual":
+                return httpx.Response(200, json={"choices": [{
+                    "finish_reason": "stop",
+                    "message": {"content": json.dumps({"feedback": "Compared with reference."})},
+                }]})
             chats.append(body["messages"][0]["content"])
             return variations(["first", "second"] if len(chats) == 1 else ["third", "tie"])
 
@@ -125,6 +140,9 @@ class RefinerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chats[0][0], chats[1][0])
         self.assertNotEqual(chats[0][1], chats[1][1])
         self.assertIn("second", chats[1][2]["text"])
+        self.assertIn("first", chats[1][2]["text"])
+        self.assertIn("Compared with reference.", chats[1][2]["text"])
+        self.assertIn("Avoid repeating", chats[1][2]["text"])
         self.assertEqual(progress[-1], "tie")
 
     async def test_invalid_batch_never_renders_candidates(self):
@@ -132,10 +150,17 @@ class RefinerTests(unittest.IsolatedAsyncioTestCase):
             if request.url.path == "/moss_int8_t2i":
                 self.assertIn(b"prompt=initial&", request.content)
                 return httpx.Response(200, content=png(render(0)))
+            if request.url.path == "/v1/chat/completions":
+                body = json.loads(request.content)
+                if body["response_format"]["json_schema"]["name"] == "visual":
+                    return httpx.Response(200, json={"choices": [{
+                        "finish_reason": "stop",
+                        "message": {"content": json.dumps({"feedback": "Compare the images."})},
+                    }]})
             return variations(["duplicate", " duplicate "])
 
         with self.assertRaisesRegex(ValueError, "duplicate"):
             await Refiner(render(1), Settings(width=32, height=32, candidates=2,
-                                             depth_weight=0, semantic_weight=0, visual_weight=0)).run(
+                                             depth_weight=0, semantic_weight=0)).run(
                 "initial", transport=httpx.MockTransport(handler),
             )
