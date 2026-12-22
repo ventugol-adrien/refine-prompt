@@ -1,12 +1,12 @@
-"""Fixed-seed, detail-guided refinement against a reference image."""
+"""Fixed-seed refinement against reference detail, depth and semantics."""
 
 from collections.abc import Callable
-from dataclasses import asdict, astuple, dataclass
-from statistics import mean
+from dataclasses import asdict, dataclass
+from math import sumprod
 
 import httpx
 from PIL import Image, ImageOps
-from sd_instruments.image import DetailMetrics, DetailScorer
+from sd_instruments.image import DepthMapComparator, DetailComparator, DetailMetrics
 
 from .backends import Hub, image_part
 from .config import Settings, load_settings
@@ -17,15 +17,16 @@ Progress = Callable[[int, int, str, Image.Image | None], None]
 @dataclass(frozen=True)
 class Candidate:
     prompt: str
-    metrics: DetailMetrics
-    error: float
-
-    @property
-    def score(self) -> float:
-        return 100 / (1 + self.error)
+    metrics: DetailMetrics | None
+    error: float | None
+    detail_score: float | None
+    depth_score: float | None
+    semantic_score: float | None
+    visual_score: int | None
+    score: float
 
     def report(self) -> dict:
-        return {**asdict(self), "score": self.score}
+        return asdict(self)
 
 
 @dataclass(frozen=True)
@@ -36,7 +37,7 @@ class Round:
 
 @dataclass(frozen=True)
 class RefinementResult:
-    reference: DetailMetrics
+    reference: DetailMetrics | None
     baseline: Candidate
     best: Candidate
     best_image: Image.Image
@@ -45,7 +46,7 @@ class RefinementResult:
 
     def report(self) -> dict:
         return {
-            "reference": asdict(self.reference),
+            "reference": asdict(self.reference) if self.reference else None,
             "baseline": self.baseline.report(),
             "best": self.best.report(),
             "rounds": [
@@ -56,14 +57,6 @@ class RefinementResult:
         }
 
 
-def detail_error(reference: DetailMetrics, candidate: DetailMetrics) -> float:
-    # sd-instruments 0.2.1 ships the scorer but predates DetailComparator.
-    return mean(
-        abs(value - base) / base if base else float(value != 0)
-        for base, value in zip(astuple(reference), astuple(candidate), strict=True)
-    )
-
-
 class Refiner:
     def __init__(self, reference: Image.Image, settings: Settings | None = None):
         self.settings = settings or load_settings()
@@ -71,8 +64,9 @@ class Refiner:
         image = ImageOps.fit(ImageOps.exif_transpose(reference).convert("RGB"), size,
                              method=Image.Resampling.LANCZOS)
         self.reference = image_part(image)
-        self.scorer = DetailScorer()
-        self.metrics = self.scorer.score(image)
+        self.reference_image = image
+        self.detail = DetailComparator()
+        self.metrics = self.detail.scorer.score(image) if self.settings.detail_weight else None
 
     async def run(
         self, prompt: str, *, on_progress: Progress | None = None,
@@ -85,13 +79,40 @@ class Refiner:
         async with httpx.AsyncClient(base_url=s.hub_url, timeout=s.timeout,
                                      transport=transport, trust_env=False) as client:
             hub = Hub(client, s)
+            depth = DepthMapComparator()
+            reference_depth = (depth.scorer.score(await hub.depth_map(self.reference_image))
+                               if s.depth_weight else None)
+            reference_embedding = await hub.image_embedding(self.reference) if s.semantic_weight else None
+            total_weight = s.detail_weight + s.depth_weight + s.semantic_weight + s.visual_weight
 
             async def evaluate(turn: int, number: int, text: str) -> tuple[Candidate, Image.Image]:
                 image = await hub.render(text)
                 if on_progress:
                     on_progress(turn, number, text, image)
-                metrics = self.scorer.score(image)
-                return Candidate(text, metrics, detail_error(self.metrics, metrics)), image
+                weighted = 0.0
+                metrics = error = detail_score = None
+                if self.metrics is not None:
+                    metrics = self.detail.scorer.score(image)
+                    error = self.detail.distance(self.metrics, metrics)
+                    detail_score = 100 / (1 + error)
+                    weighted += s.detail_weight * detail_score
+                depth_score = None
+                if reference_depth is not None:
+                    candidate_depth = depth.scorer.score(await hub.depth_map(image))
+                    depth_score = 100 * (1 - depth.distance(reference_depth, candidate_depth))
+                    weighted += s.depth_weight * depth_score
+                semantic_score = None
+                if reference_embedding is not None:
+                    embedding = await hub.image_embedding(image_part(image))
+                    cosine = sumprod(reference_embedding, embedding)
+                    semantic_score = max(-1.0, min(1.0, cosine))
+                    weighted += s.semantic_weight * (50 * (1 + semantic_score))
+                visual_score = None
+                if s.visual_weight:
+                    visual_score = await hub.visual_score(self.reference, image)
+                    weighted += s.visual_weight * visual_score
+                return Candidate(text, metrics, error, detail_score, depth_score,
+                                 semantic_score, visual_score, weighted / total_weight), image
 
             prompt = prompt.strip()
             if on_progress:
@@ -104,7 +125,7 @@ class Refiner:
                 prompts = await hub.variations(self.reference, best_image, {
                     "original": baseline.prompt,
                     "winner": best.report(),
-                    "reference_metrics": asdict(self.metrics),
+                    "reference_metrics": asdict(self.metrics) if self.metrics else None,
                     "previous": [c.report() for c in history[-1].candidates] if history else [],
                 })
                 if on_progress:
@@ -114,7 +135,7 @@ class Refiner:
                 for number, text in enumerate(prompts, 1):
                     candidate, image = await evaluate(turn, number, text)
                     candidates.append(candidate)
-                    if candidate.error < best.error:
+                    if candidate.score > best.score:
                         best, best_image = candidate, image
                 history.append(Round(tuple(candidates), best))
 

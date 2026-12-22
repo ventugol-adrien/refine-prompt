@@ -55,9 +55,11 @@ def main() -> None:
     parser.add_argument("--sampler", choices=("euler", "dpmpp_2m"))
     parser.add_argument("--negative-prompt")
     parser.add_argument("--llm-model", help="Multimodal refiner preset on AI Hub")
+    parser.add_argument("--embedding-model", help="Image embedding preset on AI Hub")
     for flag in ("width", "height", "steps", "seed", "llm-seed", "max-tokens", "candidates", "rounds"):
         parser.add_argument("--" + flag, type=int)
-    for flag in ("cfg", "temperature", "target-score"):
+    for flag in ("cfg", "temperature", "target-score", "detail-weight", "depth-weight",
+                 "semantic-weight", "visual-weight"):
         parser.add_argument("--" + flag, type=float)
     parser.add_argument("--output", type=Path)
     options = vars(parser.parse_args())

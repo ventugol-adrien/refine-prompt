@@ -28,7 +28,8 @@ class CliTests(unittest.TestCase):
             image = Image.new("RGB", (32, 32), "white")
             image.save(reference)
             argv = ["refine-prompt", "--image", str(reference), "--output", str(output),
-                    "--prompt", "white", "--width", "32", "--height", "32", "--target-score", "100"]
+                    "--prompt", "white", "--width", "32", "--height", "32", "--target-score", "100",
+                    "--depth-weight", "0", "--semantic-weight", "0", "--visual-weight", "0"]
             with (
                 patch("sys.argv", argv), redirect_stdout(StringIO()) as stdout,
                 redirect_stderr(StringIO()) as stderr,

@@ -1,8 +1,8 @@
 # refine-prompt
 
 Python 3.12 library and thin CLI for a running AI Hub. MOSS renders and a
-vision-capable LLM writes prompts on the server. Only Pillow and the CPU
-`sd-instruments` detail scorer process images locally. No local checkpoints,
+vision-capable LLM writes prompts and compares images on the server. Only
+Pillow and `sd-instruments` process images locally. No local checkpoints,
 Torch, ROCm, model unloading or daemon management are required.
 
 ```sh
@@ -13,7 +13,9 @@ uv run refine-prompt --image reference.png --prompt "A tram in Lisbon" \
 ```
 
 Use the base URL serving `POST /moss_int8_t2i` and `POST /v1/chat/completions`.
-The latter must accept two inline images and JSON-schema responses. Use a
+The latter must accept two inline images and JSON-schema responses. Depth
+also requires `POST /depth_map` with `device=cpu` and `cpu_allow: [depth_map]`
+in hub routing. Use `--depth-weight 0` on hubs without CPU depth. Use a
 trusted endpoint: the reference, best render and prompt history are uploaded.
 
 ## Configuration
@@ -52,12 +54,30 @@ the reference first and current winner second, with the original prompt
 and previous scores, in one request for distinct prompts. All prompts are
 saved before sequential rendering. Ties keep the incumbent.
 
-Ranking uses mean absolute relative error across edge strength, Laplacian
-variance, fine-scale variation and contrast. Zero reference values contribute
-zero for a match and one otherwise. `score = 100 / (1 + error)`; higher is
-better. This measures **detail, not semantic fidelity**. The previous
-CLIP/depth thresholds are not comparable. `--target-score` stops after the
-baseline or a complete round.
+Ranking and `--target-score` use the weighted mean of four 0-100 contributions,
+equally weighted by default. Higher is better. Stopping is checked after
+the baseline and each complete round.
+
+- `detail_score`: `100 / (1 + error)`, where `error` remains the mean relative
+  difference in edge strength, Laplacian variance, fine variation and contrast.
+- `depth_score`: 100 times one minus the capped reference-relative mean
+  absolute depth error. The hub computes the reference map once per run
+  and one map per render; `sd-instruments` compares them locally.
+- `semantic_score`: raw cosine (-1 to 1) between normalized image embeddings,
+  mapped to `50 * (1 + cosine)` only for ranking. The reference is embedded
+  once. `embedding_model` must support multimodal `POST /v1/embeddings`
+  with `input: [{content: [image_url part]}]`, e.g. Qwen3-VL-Embedding-2B
+  with its projector and last-token pooling. No captions are generated.
+  A single-model llama-server will switch between this model and the refiner.
+- `visual_score`: the selected vision model compares each render directly
+  with the reference at temperature zero. This is a model judgment, not
+  embedding cosine similarity or a calibrated probability.
+
+Set `detail_weight`, `depth_weight`, `semantic_weight`, `visual_weight` in a preset or use
+the matching CLI flags. Weights must be nonnegative with at least one positive.
+A zero weight skips that score's work and reports `null`. Prompt generation
+still uses the refiner. Use `--depth-weight 0 --semantic-weight 0 --visual-weight 0`
+for detail-only ranking.
 
 Progress goes to stderr. The CLI saves the winner and keeps the baseline and
 all numbered prompt/image pairs in a unique sibling directory. Stdout is a
